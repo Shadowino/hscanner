@@ -36,6 +36,8 @@ public:
         Bind(wxEVT_MENU, &MainFrame::OnSetGain, this, ID_MENU_SET_GAIN);
         Bind(wxEVT_MENU, &MainFrame::OnExit, this, wxID_EXIT);
         Bind(wxEVT_TIMER, &MainFrame::OnTimer, this, ID_TIMER_UPDATE);
+
+       
     }
 
 private:
@@ -49,6 +51,8 @@ private:
     HackRfDevice m_radio;
     FftAnalyze m_fft{1024};
     std::vector<float> m_spectrum;
+    HudInfo m_hud_state;
+    int m_hold_frames = 0;
 
     void CreateMenus()
     {
@@ -81,11 +85,11 @@ private:
         if (m_running)
             return;
         m_running = true;
-        m_timer.Start(33); // ~30 FPS
+        m_timer.Start(4); // ~30 FPS
         SetStatusText("Статус: Приём активен", 0);
         std::string err;
         // Полоса дискретизации 10 МГц (10000000) для начала — легко переваривается по USB
-        if (!m_radio.Start(m_freq_hz, 10000000, m_lna_gain, m_vga_gain, err))
+        if (!m_radio.Start(m_freq_hz, 20000000, m_lna_gain, m_vga_gain, err))
         {
             wxMessageBox(err, "Ошибка HackRF", wxOK | wxICON_ERROR, this);
             return;
@@ -132,20 +136,37 @@ private:
         m_radio.SetGain(m_lna_gain, m_vga_gain);
     }
 
-    void OnTimer(wxTimerEvent &)
-    {
-
+    void OnTimer(wxTimerEvent&) {
         std::vector<int8_t> iq_samples;
-        if (m_radio.GetLatestSamples(iq_samples, 2048))
-        {
+        bool triggered = false;
+
+        if (m_radio.PopPacket(iq_samples, triggered)) {
+            m_fft.Compute(iq_samples, m_spectrum);
             m_canvas->UpdateSamples(iq_samples);
+
+            if (triggered) {
+                PacketSignature sig = m_fft.AnalyzeSignature(iq_samples, 20000000);
+                bool found_ocu = (sig.label.find("OcuSync") != std::string::npos);
+
+                // Обновляем HUD сразу, если поймали OcuSync или истекло время удержания
+                if (found_ocu || m_hold_frames <= 0) {
+                    m_hud_state.ocu_score = sig.ocu_score;
+                    m_hud_state.wifi_score = sig.wifi_score;
+                    m_hud_state.last_protocol = sig.label;
+                    m_hud_state.is_ocusync = found_ocu;
+                    if (found_ocu) m_hold_frames = 20; // Держим зелёный статус ~0.6 сек
+                }
+            }
         }
 
-        // Берём 2048 байт = 1024 комплексные пары I/Q (ровно под размер БПФ 1024)
-        if (m_radio.GetLatestSamples(iq_samples, 2048)) {
-            m_fft.Compute(iq_samples, m_spectrum);
-            m_canvas->UpdateSpectrum(m_spectrum);
-        }
+        if (m_hold_frames > 0) m_hold_frames--;
+
+        RadioStats st = m_radio.GetStats();
+        m_hud_state.throughput_mb_sec = st.throughput_mb_sec;
+        m_hud_state.bursts_per_sec = st.bursts_per_sec;
+
+        m_canvas->UpdateHud(m_hud_state);
+        m_canvas->UpdateSpectrum(m_spectrum);
     }
 
     void OnExit(wxCommandEvent &)

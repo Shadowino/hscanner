@@ -60,3 +60,63 @@ void FftAnalyze::Compute(const std::vector<int8_t>& iq_data, std::vector<float>&
         out_db[i] = 20.0f * std::log10(mag);
     }
 }
+
+float FftAnalyze::CalcDelayCorrelation(const std::vector<int8_t>& iq_data, size_t delay_samples) {
+    size_t total_pairs = iq_data.size() / 2;
+    if (total_pairs <= delay_samples + 64) return 0.0f;
+
+    size_t count = total_pairs - delay_samples;
+    double re_acc = 0.0;
+    double im_acc = 0.0;
+    double pwr_a  = 0.0;
+    double pwr_b  = 0.0;
+
+    for (size_t i = 0; i < count; ++i) {
+        double i1 = iq_data[i * 2];
+        double q1 = iq_data[i * 2 + 1];
+        double i2 = iq_data[(i + delay_samples) * 2];
+        double q2 = iq_data[(i + delay_samples) * 2 + 1];
+
+        // Комплексное произведение x[i] * conj(x[i + delay])
+        re_acc += (i1 * i2 + q1 * q2);
+        im_acc += (q1 * i2 - i1 * q2);
+
+        pwr_a += (i1 * i1 + q1 * q1);
+        pwr_b += (i2 * i2 + q2 * q2);
+    }
+
+    double denom = std::sqrt(pwr_a * pwr_b) + 1e-9;
+    return (float)(std::sqrt(re_acc * re_acc + im_acc * im_acc) / denom);
+}
+
+PacketSignature FftAnalyze::AnalyzeSignature(const std::vector<int8_t>& iq_data, uint32_t sample_rate_hz) {
+    PacketSignature sig;
+
+    // Сдвиги в сэмплах под текущую частоту дискретизации (для 20 МГц: 1333 и 64)
+    size_t ocu_delay  = (size_t)std::llround(sample_rate_hz / 15000.0);  // 66.67 мкс
+    size_t wifi_delay = (size_t)std::llround(sample_rate_hz / 312500.0); // 3.2 мкс
+
+    // Берём максимум вокруг расчётного сдвига (+-1 сэмпл на случай некратности)
+    sig.ocu_score = std::max({
+        CalcDelayCorrelation(iq_data, ocu_delay - 1),
+        CalcDelayCorrelation(iq_data, ocu_delay),
+        CalcDelayCorrelation(iq_data, ocu_delay + 1)
+    });
+
+    sig.wifi_score = std::max({
+        CalcDelayCorrelation(iq_data, wifi_delay - 1),
+        CalcDelayCorrelation(iq_data, wifi_delay),
+        CalcDelayCorrelation(iq_data, wifi_delay + 1)
+    });
+
+    // Порог корреляции > 0.12 уверенно говорит о наличии OFDM циклического префикса
+    if (sig.ocu_score > 0.10f && sig.ocu_score > sig.wifi_score * 1.3f) {
+        sig.label = "DJI OcuSync (OFDM 15kHz)";
+    } else if (sig.wifi_score > 0.12f && sig.wifi_score > sig.ocu_score * 1.3f) {
+        sig.label = "Wi-Fi 802.11 (OFDM 312kHz)";
+    } else {
+        sig.label = "Narrowband / FHSS / Noise";
+    }
+
+    return sig;
+}
