@@ -7,6 +7,7 @@
 #include "draw.h"
 #include "device.h"
 #include "fftanalyze.h"
+#include "settingswin.h"
 
 enum
 {
@@ -37,7 +38,8 @@ public:
         Bind(wxEVT_MENU, &MainFrame::OnExit, this, wxID_EXIT);
         Bind(wxEVT_TIMER, &MainFrame::OnTimer, this, ID_TIMER_UPDATE);
 
-       
+        m_settings_win = new SettingsWin(this);
+        m_settings_win->Show();
     }
 
 private:
@@ -53,6 +55,9 @@ private:
     std::vector<float> m_spectrum;
     HudInfo m_hud_state;
     int m_hold_frames = 0;
+    std::vector<float> m_audio_wave;
+    SettingsWin *m_settings_win = nullptr;
+    
 
     void CreateMenus()
     {
@@ -88,8 +93,8 @@ private:
         m_timer.Start(4); // ~30 FPS
         SetStatusText("Статус: Приём активен", 0);
         std::string err;
-        // Полоса дискретизации 10 МГц (10000000) для начала — легко переваривается по USB
-        if (!m_radio.Start(m_freq_hz, 20000000, m_lna_gain, m_vga_gain, err))
+        // Полоса дискретизации 20 МГц (20000000) для начала — легко переваривается по USB
+        if (!m_radio.Start(m_freq_hz, 6 * 1000000, m_lna_gain, m_vga_gain, err))
         {
             wxMessageBox(err, "Ошибка HackRF", wxOK | wxICON_ERROR, this);
             return;
@@ -165,6 +170,8 @@ private:
         m_hud_state.throughput_mb_sec = st.throughput_mb_sec;
         m_hud_state.bursts_per_sec = st.bursts_per_sec;
 
+        m_radio.GetAudioWave(m_audio_wave);
+        m_canvas->UpdateAudio(m_audio_wave);
         m_canvas->UpdateHud(m_hud_state);
         m_canvas->UpdateSpectrum(m_spectrum);
     }
